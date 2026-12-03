@@ -14,6 +14,8 @@ import {
   Upload,
 } from 'lucide-react';
 
+import { compressImageForUpload } from '@/lib/image-compress';
+
 export default function AdminBannersPage() {
   const [banners, setBanners] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -34,7 +36,7 @@ export default function AdminBannersPage() {
 
   const fetchBanners = async () => {
     try {
-      const res = await fetch('/api/banners?all=true');
+      const res = await fetch(`/api/banners?all=true&_t=${Date.now()}`, { cache: 'no-store' });
       const data = await res.json();
       setBanners(Array.isArray(data) ? data : data.banners || []);
     } catch (e) {
@@ -90,11 +92,12 @@ export default function AdminBannersPage() {
   };
 
   const handleImageFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const rawFile = e.target.files?.[0];
+    if (!rawFile) return;
 
     setUploadingImage(true);
     try {
+      const file = await compressImageForUpload(rawFile);
       const formData = new FormData();
       formData.append('file', file);
       const res = await fetch('/api/upload', {

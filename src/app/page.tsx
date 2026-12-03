@@ -98,17 +98,23 @@ export default function HomePage() {
   const [sortOption, setSortOption] = useState<SortOption>('newest');
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
 
-  // Fetch live database catalog on mount
+  // Fetch live database catalog on mount & when returning to tab
   useEffect(() => {
     let isMounted = true;
+    let lastFetchAt = 0;
 
     async function fetchStorefrontData() {
+      const now = Date.now();
+      if (now - lastFetchAt < 2500) return;
+      lastFetchAt = now;
+
       setIsLoading(true);
       try {
+        const ts = Date.now();
         const [resProd, resCat, resBan] = await Promise.allSettled([
-          fetch(`/api/products?active=all&_t=${Date.now()}`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)),
-          fetch(`/api/categories?_t=${Date.now()}`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)),
-          fetch(`/api/banners?_t=${Date.now()}`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)),
+          fetch(`/api/products?active=all&_t=${ts}`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)),
+          fetch(`/api/categories?_t=${ts}`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)),
+          fetch(`/api/banners?_t=${ts}`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)),
         ]);
 
         if (!isMounted) return;
@@ -138,9 +144,7 @@ export default function HomePage() {
           Array.isArray(resBan.value.banners)
         ) {
           const activeBanners = resBan.value.banners.filter((b: any) => b.isActive !== false);
-          if (activeBanners.length > 0) {
-            setBanners(activeBanners.map((b: any, idx: number) => mapDbBanner(b, idx)));
-          }
+          setBanners(activeBanners.map((b: any, idx: number) => mapDbBanner(b, idx)));
         }
       } catch (err) {
         console.warn('[Storefront] Error loading live DB data, using seed fallback:', err);
@@ -153,8 +157,19 @@ export default function HomePage() {
 
     fetchStorefrontData();
 
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        fetchStorefrontData();
+      }
+    };
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
     return () => {
       isMounted = false;
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
   }, []);
 

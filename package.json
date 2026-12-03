@@ -17,6 +17,7 @@
     "generate:assets": "node scripts/generate-m2-assets.mjs"
   },
   "dependencies": {
+    "@netlify/blobs": "^11.1.12",
     "@prisma/client": "^5.21.1",
     "bcryptjs": "^2.4.3",
     "clsx": "^2.1.1",

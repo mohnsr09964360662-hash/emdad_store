@@ -9,3 +9,4 @@ Thumbs.db
 prisma/dev.db-wal
 prisma/dev.db-shm
 prisma/dev.db-journal
+prisma/.local-store/

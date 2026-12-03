@@ -1,8 +1,9 @@
 // src/app/api/products/[id]/route.ts
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 import { getAdminSession } from '@/lib/auth';
+import { jsonNoStore } from '@/lib/cloud-store';
 import {
-  loadAllProducts,
+  getProductByIdFromStore,
   updateProductInStore,
   deleteProductFromStore,
 } from '@/lib/products-store';
@@ -15,22 +16,19 @@ export async function GET(
 ) {
   try {
     const { id } = params;
-    const all = loadAllProducts();
-    const product = all.find((p) => p.id === id || p.sku === id);
+    const product = await getProductByIdFromStore(id);
 
     if (!product) {
-      return NextResponse.json(
+      return jsonNoStore(
         { success: false, message: 'المنتج غير موجود' },
         { status: 404 }
       );
     }
 
-    const response = NextResponse.json({ success: true, product });
-    response.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate');
-    return response;
+    return jsonNoStore({ success: true, product });
   } catch (error) {
     console.error('[API /api/products/[id] GET error]', error);
-    return NextResponse.json(
+    return jsonNoStore(
       { success: false, message: 'فشل جلب تفاصيل المنتج' },
       { status: 500 }
     );
@@ -44,7 +42,7 @@ export async function PUT(
   try {
     const session = await getAdminSession(request);
     if (!session) {
-      return NextResponse.json({ success: false, message: 'غير مصرح به' }, { status: 401 });
+      return jsonNoStore({ success: false, message: 'غير مصرح به' }, { status: 401 });
     }
 
     const { id } = params;
@@ -53,18 +51,16 @@ export async function PUT(
     const updated = await updateProductInStore(id, body);
 
     if (!updated) {
-      return NextResponse.json(
+      return jsonNoStore(
         { success: false, message: 'المنتج المراد تعديله غير موجود' },
         { status: 404 }
       );
     }
 
-    const response = NextResponse.json({ success: true, product: updated });
-    response.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate');
-    return response;
+    return jsonNoStore({ success: true, product: updated });
   } catch (error) {
     console.error('[API /api/products/[id] PUT error]', error);
-    return NextResponse.json(
+    return jsonNoStore(
       { success: false, message: 'فشل تحديث بيانات المنتج' },
       { status: 500 }
     );
@@ -85,25 +81,23 @@ export async function DELETE(
   try {
     const session = await getAdminSession(request);
     if (!session) {
-      return NextResponse.json({ success: false, message: 'غير مصرح به' }, { status: 401 });
+      return jsonNoStore({ success: false, message: 'غير مصرح به' }, { status: 401 });
     }
 
     const { id } = params;
     const ok = await deleteProductFromStore(id);
 
     if (!ok) {
-      return NextResponse.json(
+      return jsonNoStore(
         { success: false, message: 'المنتج المراد حذفه غير موجود' },
         { status: 404 }
       );
     }
 
-    const response = NextResponse.json({ success: true, message: 'تم حذف المنتج بنجاح' });
-    response.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate');
-    return response;
+    return jsonNoStore({ success: true, message: 'تم حذف المنتج بنجاح' });
   } catch (error) {
     console.error('[API /api/products/[id] DELETE error]', error);
-    return NextResponse.json(
+    return jsonNoStore(
       { success: false, message: 'فشل حذف المنتج' },
       { status: 500 }
     );

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import Image from 'next/image';
 
 interface SafeProductImageProps {
@@ -20,6 +20,11 @@ export function SafeProductImage({
 }: SafeProductImageProps) {
   const [hasError, setHasError] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+
+  useEffect(() => {
+    setHasError(false);
+    setIsLoading(true);
+  }, [src]);
 
   if (hasError || !src) {
     return (
@@ -55,6 +60,12 @@ export function SafeProductImage({
     );
   }
 
+  const shouldBypassOptimizer =
+    src.endsWith('.svg') ||
+    src.startsWith('data:') ||
+    src.startsWith('/api/media/') ||
+    src.startsWith('blob:');
+
   return (
     <div className={`relative overflow-hidden ${fill ? 'h-full w-full' : ''}`}>
       {isLoading && (
@@ -67,7 +78,7 @@ export function SafeProductImage({
         width={!fill ? 300 : undefined}
         height={!fill ? 300 : undefined}
         priority={priority}
-        unoptimized={src.endsWith('.svg')}
+        unoptimized={shouldBypassOptimizer}
         onLoad={() => setIsLoading(false)}
         onError={() => {
           setIsLoading(false);

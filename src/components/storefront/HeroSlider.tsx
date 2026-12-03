@@ -87,7 +87,11 @@ export function HeroSlider({ banners, onSelectCategory }: HeroSliderProps) {
                   alt={banner.title}
                   fill
                   priority={idx === 0}
-                  unoptimized={banner.image.endsWith('.svg')}
+                  unoptimized={
+                    banner.image.endsWith('.svg') ||
+                    banner.image.startsWith('/api/media/') ||
+                    banner.image.startsWith('data:')
+                  }
                   className="object-cover opacity-40 mix-blend-overlay"
                 />
               )}

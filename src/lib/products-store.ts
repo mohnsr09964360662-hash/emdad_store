@@ -4,8 +4,11 @@ import path from 'path';
 import { PRODUCTS } from '@/data/products';
 import { CATEGORIES } from '@/data/categories';
 import prisma from '@/lib/prisma';
+import { readCloudJson, writeCloudJson } from '@/lib/cloud-store';
+import { getCategoriesFromStore } from '@/lib/categories-store';
 
-const DB_FILE = path.join('/tmp', 'emdad_products_db.json');
+const PRODUCTS_KEY = 'catalog_products_v2';
+const LEGACY_TMP_FILE = path.join('/tmp', 'emdad_products_db.json');
 
 export interface StoredProduct {
   id: string;
@@ -34,6 +37,11 @@ export interface StoredProduct {
   };
 }
 
+interface ProductsState {
+  items: StoredProduct[];
+  deletedIds: string[];
+}
+
 function getInitialProducts(): StoredProduct[] {
   const catMap = new Map(CATEGORIES.map((c) => [c.id, c]));
 
@@ -43,6 +51,9 @@ function getInitialProducts(): StoredProduct[] {
       slug: p.categoryId,
       name: p.categoryName || 'مستلزمات عامة',
     };
+
+    // Deterministic historical timestamps in Jan 2026 so newly added admin items always sort newest (#1)
+    const ts = new Date(Date.UTC(2026, 0, 1, 0, idx)).toISOString();
 
     return {
       id: p.id || `prod-${idx + 1}`,
@@ -61,8 +72,8 @@ function getInitialProducts(): StoredProduct[] {
       technicalSpecs: p.technicalSpecs || null,
       isFeatured: !!p.featured || !!p.isFeatured,
       isActive: true,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      createdAt: ts,
+      updatedAt: ts,
       category: {
         id: cat.id,
         slug: cat.slug || cat.id,
@@ -73,35 +84,111 @@ function getInitialProducts(): StoredProduct[] {
   });
 }
 
-export function loadAllProducts(): StoredProduct[] {
+function readLegacyTmpProducts(): StoredProduct[] {
   try {
-    if (fs.existsSync(DB_FILE)) {
-      const content = fs.readFileSync(DB_FILE, 'utf8');
+    if (fs.existsSync(LEGACY_TMP_FILE)) {
+      const content = fs.readFileSync(LEGACY_TMP_FILE, 'utf8');
       const parsed = JSON.parse(content);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed;
-      }
+      return Array.isArray(parsed) ? parsed : [];
     }
-  } catch (err) {
-    console.warn('[ProductsStore] Error reading cache file:', err);
+  } catch {
+    // ignore
   }
-
-  // First-time initialization
-  const initial = getInitialProducts();
-  try {
-    fs.writeFileSync(DB_FILE, JSON.stringify(initial, null, 2), 'utf8');
-  } catch (writeErr) {
-    console.warn('[ProductsStore] Could not write initial cache:', writeErr);
-  }
-  return initial;
+  return [];
 }
 
-export function saveAllProducts(products: StoredProduct[]): void {
-  try {
-    fs.writeFileSync(DB_FILE, JSON.stringify(products, null, 2), 'utf8');
-  } catch (err) {
-    console.warn('[ProductsStore] Failed to save products cache:', err);
+async function loadProductsState(): Promise<{
+  state: ProductsState;
+  backend: 'netlify-blobs' | 'local-fs';
+}> {
+  const { data, backend } = await readCloudJson<ProductsState>(PRODUCTS_KEY);
+  if (data && Array.isArray(data.items)) {
+    return {
+      state: {
+        items: data.items,
+        deletedIds: Array.isArray(data.deletedIds) ? data.deletedIds : [],
+      },
+      backend,
+    };
   }
+
+  // First-time initialization: seed from static catalog + merge any existing Prisma/tmp items
+  const map = new Map<string, StoredProduct>();
+  for (const ip of getInitialProducts()) {
+    map.set(ip.id, ip);
+  }
+
+  try {
+    const dbProducts = await prisma.product.findMany({
+      include: { category: true },
+    });
+    for (const p of dbProducts) {
+      const existing = map.get(p.id);
+      map.set(p.id, {
+        id: p.id,
+        sku: p.sku,
+        nameAr: p.nameAr,
+        nameEn: p.nameEn || null,
+        description: p.description || '',
+        price: p.price,
+        originalPrice: p.originalPrice || null,
+        image: p.image,
+        categoryId: p.categoryId,
+        categoryName: p.category?.nameAr || existing?.categoryName,
+        unit: p.unit,
+        stock: p.stock,
+        badge: p.badge || null,
+        technicalSpecs: p.technicalSpecs,
+        isFeatured: Boolean(p.isFeatured),
+        isActive: p.isActive !== false,
+        // Keep deterministic ordering for seed prod-01..prod-28, keep real dates for custom items
+        createdAt: existing?.createdAt || (p.createdAt ? new Date(p.createdAt).toISOString() : new Date().toISOString()),
+        updatedAt: p.updatedAt ? new Date(p.updatedAt).toISOString() : new Date().toISOString(),
+        category: p.category
+          ? {
+              id: p.category.id,
+              slug: p.category.slug,
+              nameAr: p.category.nameAr,
+              nameEn: p.category.nameEn,
+            }
+          : existing?.category,
+      });
+    }
+  } catch {
+    // Prisma unavailable
+  }
+
+  for (const lp of readLegacyTmpProducts()) {
+    if (lp?.id && !map.has(lp.id)) {
+      map.set(lp.id, lp);
+    }
+  }
+
+  const seeded: ProductsState = {
+    items: Array.from(map.values()).sort((a, b) => {
+      const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return tB - tA;
+    }),
+    deletedIds: [],
+  };
+
+  try {
+    await writeCloudJson(PRODUCTS_KEY, seeded, { onlyIfNew: true });
+  } catch (err) {
+    console.warn('[ProductsStore] Seed persist notice:', err);
+  }
+
+  return { state: seeded, backend };
+}
+
+function normalizeArabicText(text: string): string {
+  return text
+    .replace(/[\u064B-\u065F]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .toLowerCase();
 }
 
 export async function getProductsFromStore(filter?: {
@@ -110,52 +197,25 @@ export async function getProductsFromStore(filter?: {
   active?: string | null;
   sort?: string | null;
 }): Promise<StoredProduct[]> {
-  // 1. Try to load from SQLite Prisma first
-  let dbProducts: any[] = [];
-  try {
-    const where: any = {};
-    if (filter?.active !== 'all') {
-      where.isActive = true;
-    }
-    if (filter?.category && filter.category !== 'all') {
-      where.OR = [
-        { categoryId: filter.category },
-        { category: { slug: filter.category } },
-      ];
-    }
-    dbProducts = await prisma.product.findMany({
-      where,
-      orderBy: { createdAt: 'desc' },
-      include: { category: true },
-    });
-  } catch {
-    // If Prisma query fails or DB is unavailable, continue with persistent cache
-    dbProducts = [];
-  }
+  const { products } = await getProductsWithMetaFromStore(filter);
+  return products;
+}
 
-  // 2. Load from dynamic cache
-  const cachedProducts = loadAllProducts();
+export async function getProductsWithMetaFromStore(filter?: {
+  category?: string | null;
+  search?: string | null;
+  active?: string | null;
+  sort?: string | null;
+}): Promise<{ products: StoredProduct[]; backend: 'netlify-blobs' | 'local-fs' }> {
+  const { state, backend } = await loadProductsState();
+  const deletedSet = new Set(state.deletedIds);
 
-  // Merge: Cached products take precedence for recent edits/additions
-  const map = new Map<string, StoredProduct>();
-  for (const p of dbProducts) {
-    map.set(p.id, {
-      ...p,
-      nameAr: p.nameAr,
-      technicalSpecs: p.technicalSpecs,
-      categoryName: p.category?.nameAr || p.categoryName,
-    });
-  }
-  for (const cp of cachedProducts) {
-    map.set(cp.id, cp);
-  }
+  let result = state.items.filter((p) => !deletedSet.has(p.id));
 
-  let result = Array.from(map.values());
-
-  // Apply filters
   if (filter?.active !== 'all') {
     result = result.filter((p) => p.isActive !== false);
   }
+
   if (filter?.category && filter.category !== 'all') {
     result = result.filter(
       (p) =>
@@ -164,18 +224,18 @@ export async function getProductsFromStore(filter?: {
         p.category?.id === filter.category
     );
   }
+
   if (filter?.search && filter.search.trim()) {
-    const q = filter.search.trim().toLowerCase();
+    const q = normalizeArabicText(filter.search.trim());
     result = result.filter(
       (p) =>
-        p.nameAr?.toLowerCase().includes(q) ||
-        p.nameEn?.toLowerCase().includes(q) ||
-        p.sku?.toLowerCase().includes(q) ||
-        p.description?.toLowerCase().includes(q)
+        normalizeArabicText(p.nameAr || '').includes(q) ||
+        (p.nameEn ? p.nameEn.toLowerCase().includes(q) : false) ||
+        (p.sku ? p.sku.toLowerCase().includes(q) : false) ||
+        normalizeArabicText(p.description || '').includes(q)
     );
   }
 
-  // Apply sorting
   if (filter?.sort === 'price-asc') {
     result.sort((a, b) => a.price - b.price);
   } else if (filter?.sort === 'price-desc') {
@@ -188,20 +248,52 @@ export async function getProductsFromStore(filter?: {
     });
   }
 
-  return result;
+  return { products: result, backend };
+}
+
+export async function getProductByIdFromStore(id: string): Promise<StoredProduct | null> {
+  const { products } = await getProductsWithMetaFromStore({ active: 'all' });
+  return products.find((p) => p.id === id || p.sku === id) || null;
+}
+
+async function resolveCategoryObject(categoryId?: string | null) {
+  try {
+    const { categories } = await getCategoriesFromStore();
+    const match = categories.find((c) => c.id === categoryId || c.slug === categoryId);
+    if (match) {
+      return {
+        id: match.id,
+        slug: match.slug || match.id,
+        nameAr: match.nameAr || match.name || 'مستلزمات عامة',
+        nameEn: match.nameEn || null,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  const fallback = CATEGORIES.find((c) => c.id === categoryId || c.slug === categoryId);
+  if (fallback) {
+    return {
+      id: fallback.id,
+      slug: fallback.slug,
+      nameAr: fallback.name,
+      nameEn: fallback.nameEn || null,
+    };
+  }
+  return {
+    id: categoryId || 'restorative',
+    slug: categoryId || 'restorative',
+    nameAr: 'مستلزمات عامة',
+    nameEn: null,
+  };
 }
 
 export async function addProductToStore(productData: any): Promise<StoredProduct> {
-  const all = loadAllProducts();
-
-  const id = productData.id || `prod-${Date.now()}`;
-  const sku = productData.sku || `EMD-${Date.now().toString().slice(-6)}`;
-
-  const cat = CATEGORIES.find((c) => c.id === productData.categoryId) || {
-    id: productData.categoryId || 'general',
-    slug: productData.categoryId || 'general',
-    name: 'مستلزمات عامة',
-  };
+  const { state } = await loadProductsState();
+  const id = productData.id || `prod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const sku = productData.sku?.trim() || `EMD-${Date.now().toString().slice(-6)}`;
+  const cat = await resolveCategoryObject(productData.categoryId);
+  const now = new Date().toISOString();
 
   const newProduct: StoredProduct = {
     id,
@@ -213,27 +305,26 @@ export async function addProductToStore(productData: any): Promise<StoredProduct
     originalPrice: productData.originalPrice ? Math.round(Number(productData.originalPrice)) : null,
     image: productData.image || '/images/products/composite-syringe.svg',
     categoryId: cat.id,
-    categoryName: cat.name,
+    categoryName: cat.nameAr,
     unit: productData.unit?.trim() || 'قطعة',
     stock: productData.stock !== undefined ? Math.max(0, Number(productData.stock)) : 10,
     badge: productData.badge?.trim() || null,
     technicalSpecs: productData.technicalSpecs || null,
     isFeatured: Boolean(productData.isFeatured),
     isActive: productData.isActive !== undefined ? Boolean(productData.isActive) : true,
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    category: {
-      id: cat.id,
-      slug: cat.slug || cat.id,
-      nameAr: cat.name,
-      nameEn: (cat as any).nameEn || null,
-    },
+    createdAt: now,
+    updatedAt: now,
+    category: cat,
   };
 
-  all.unshift(newProduct);
-  saveAllProducts(all);
+  const nextState: ProductsState = {
+    items: [newProduct, ...state.items.filter((p) => p.id !== newProduct.id)],
+    deletedIds: state.deletedIds.filter((d) => d !== newProduct.id),
+  };
 
-  // Sync to Prisma SQLite in background if possible
+  await writeCloudJson(PRODUCTS_KEY, nextState);
+
+  // Sync to Prisma SQLite best-effort (used for local dev)
   try {
     await prisma.product.upsert({
       where: { id: newProduct.id },
@@ -253,8 +344,8 @@ export async function addProductToStore(productData: any): Promise<StoredProduct
         technicalSpecs: Array.isArray(newProduct.technicalSpecs)
           ? JSON.stringify(newProduct.technicalSpecs)
           : (newProduct.technicalSpecs as any) || null,
-        isFeatured: newProduct.isFeatured,
-        isActive: newProduct.isActive,
+        isFeatured: Boolean(newProduct.isFeatured),
+        isActive: newProduct.isActive !== false,
       },
       update: {
         nameAr: newProduct.nameAr,
@@ -270,8 +361,8 @@ export async function addProductToStore(productData: any): Promise<StoredProduct
         technicalSpecs: Array.isArray(newProduct.technicalSpecs)
           ? JSON.stringify(newProduct.technicalSpecs)
           : (newProduct.technicalSpecs as any) || null,
-        isFeatured: newProduct.isFeatured,
-        isActive: newProduct.isActive,
+        isFeatured: Boolean(newProduct.isFeatured),
+        isActive: newProduct.isActive !== false,
       },
     });
   } catch (err) {
@@ -285,16 +376,17 @@ export async function updateProductInStore(
   id: string,
   updateData: any
 ): Promise<StoredProduct | null> {
-  const all = loadAllProducts();
-  const index = all.findIndex((p) => p.id === id || p.sku === id);
+  const { state } = await loadProductsState();
+  const deletedSet = new Set(state.deletedIds);
+  const index = state.items.findIndex((p) => !deletedSet.has(p.id) && (p.id === id || p.sku === id));
 
   if (index === -1) {
     return null;
   }
 
-  const existing = all[index];
+  const existing = state.items[index];
   const cat = updateData.categoryId
-    ? CATEGORIES.find((c) => c.id === updateData.categoryId) || existing.category
+    ? await resolveCategoryObject(updateData.categoryId)
     : existing.category;
 
   const updated: StoredProduct = {
@@ -311,8 +403,8 @@ export async function updateProductInStore(
           : null
         : existing.originalPrice,
     image: updateData.image !== undefined ? updateData.image : existing.image,
-    categoryId: updateData.categoryId !== undefined ? updateData.categoryId : existing.categoryId,
-    categoryName: (cat as any)?.name || (cat as any)?.nameAr || existing.categoryName,
+    categoryId: cat?.id || existing.categoryId,
+    categoryName: cat?.nameAr || existing.categoryName,
     unit: updateData.unit !== undefined ? updateData.unit.trim() : existing.unit,
     stock: updateData.stock !== undefined ? Math.max(0, Number(updateData.stock)) : existing.stock,
     badge: updateData.badge !== undefined ? updateData.badge?.trim() || null : existing.badge,
@@ -325,20 +417,16 @@ export async function updateProductInStore(
     isActive:
       updateData.isActive !== undefined ? Boolean(updateData.isActive) : existing.isActive,
     updatedAt: new Date().toISOString(),
-    category: cat
-      ? {
-          id: cat.id,
-          slug: cat.slug || cat.id,
-          nameAr: (cat as any).nameAr || (cat as any).name || 'مستلزمات عامة',
-          nameEn: (cat as any).nameEn || null,
-        }
-      : existing.category,
+    category: cat,
   };
 
-  all[index] = updated;
-  saveAllProducts(all);
+  const nextItems = [...state.items];
+  nextItems[index] = updated;
+  await writeCloudJson(PRODUCTS_KEY, {
+    items: nextItems,
+    deletedIds: state.deletedIds,
+  });
 
-  // Sync to Prisma SQLite in background
   try {
     await prisma.product.update({
       where: { id: existing.id },
@@ -357,8 +445,8 @@ export async function updateProductInStore(
         technicalSpecs: Array.isArray(updated.technicalSpecs)
           ? JSON.stringify(updated.technicalSpecs)
           : (updated.technicalSpecs as any) || null,
-        isFeatured: updated.isFeatured,
-        isActive: updated.isActive,
+        isFeatured: Boolean(updated.isFeatured),
+        isActive: updated.isActive !== false,
       },
     });
   } catch (err) {
@@ -369,21 +457,22 @@ export async function updateProductInStore(
 }
 
 export async function deleteProductFromStore(id: string): Promise<boolean> {
-  const all = loadAllProducts();
-  const index = all.findIndex((p) => p.id === id || p.sku === id);
+  const { state } = await loadProductsState();
+  const target = state.items.find((p) => p.id === id || p.sku === id);
+  if (!target) return false;
 
-  if (index === -1) {
-    return false;
-  }
+  const nextItems = state.items.filter((p) => p.id !== target.id);
+  const deletedSet = new Set(state.deletedIds);
+  deletedSet.add(target.id);
 
-  // Soft delete or remove from list
-  all.splice(index, 1);
-  saveAllProducts(all);
+  await writeCloudJson(PRODUCTS_KEY, {
+    items: nextItems,
+    deletedIds: Array.from(deletedSet),
+  });
 
-  // Background Prisma delete / deactivate
   try {
     await prisma.product.update({
-      where: { id },
+      where: { id: target.id },
       data: { isActive: false },
     });
   } catch {

@@ -53,7 +53,7 @@ export default function AdminOrdersPage() {
 
   const fetchOrders = async () => {
     try {
-      const res = await fetch('/api/orders');
+      const res = await fetch(`/api/orders?_t=${Date.now()}`, { cache: 'no-store' });
       const data = await res.json();
       setOrders(Array.isArray(data) ? data : data.orders || []);
     } catch (e) {

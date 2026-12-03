@@ -1,7 +1,15 @@
 // src/app/api/categories/[id]/route.ts
-import { NextRequest, NextResponse } from 'next/server';
-import prisma from '@/lib/prisma';
+import { NextRequest } from 'next/server';
 import { getAdminSession } from '@/lib/auth';
+import { jsonNoStore } from '@/lib/cloud-store';
+import {
+  getCategoryByIdFromStore,
+  updateCategoryInStore,
+  deleteCategoryFromStore,
+} from '@/lib/categories-store';
+import { getProductsWithMetaFromStore } from '@/lib/products-store';
+
+export const dynamic = 'force-dynamic';
 
 export async function GET(
   request: NextRequest,
@@ -9,28 +17,31 @@ export async function GET(
 ) {
   try {
     const { id } = params;
-    const category = await prisma.category.findFirst({
-      where: {
-        OR: [{ id }, { slug: id }],
-      },
-      include: {
-        _count: {
-          select: { products: true },
-        },
-      },
-    });
+    const category = await getCategoryByIdFromStore(id);
 
     if (!category) {
-      return NextResponse.json(
+      return jsonNoStore(
         { success: false, message: 'التصنيف غير موجود' },
         { status: 404 }
       );
     }
 
-    return NextResponse.json({ success: true, category });
+    const { products } = await getProductsWithMetaFromStore({ active: 'all' });
+    const count = products.filter(
+      (p) => p.categoryId === category.id || p.category?.slug === category.slug
+    ).length;
+
+    return jsonNoStore({
+      success: true,
+      category: {
+        ...category,
+        productCount: count,
+        _count: { products: count },
+      },
+    });
   } catch (error) {
     console.error('[API /api/categories/[id] GET error]', error);
-    return NextResponse.json(
+    return jsonNoStore(
       { success: false, message: 'فشل استرجاع بيانات التصنيف' },
       { status: 500 }
     );
@@ -44,27 +55,24 @@ export async function PUT(
   try {
     const session = await getAdminSession(request);
     if (!session) {
-      return NextResponse.json({ success: false, message: 'غير مصرح به' }, { status: 401 });
+      return jsonNoStore({ success: false, message: 'غير مصرح به' }, { status: 401 });
     }
 
     const { id } = params;
     const body = await request.json();
 
-    const updated = await prisma.category.update({
-      where: { id },
-      data: {
-        nameAr: body.nameAr !== undefined ? body.nameAr.trim() : undefined,
-        nameEn: body.nameEn !== undefined ? (body.nameEn?.trim() || null) : undefined,
-        description: body.description !== undefined ? (body.description?.trim() || null) : undefined,
-        icon: body.icon !== undefined ? body.icon?.trim() : undefined,
-        order: body.order !== undefined ? Number(body.order) : undefined,
-      },
-    });
+    const updated = await updateCategoryInStore(id, body);
+    if (!updated) {
+      return jsonNoStore(
+        { success: false, message: 'التصنيف المراد تعديله غير موجود' },
+        { status: 404 }
+      );
+    }
 
-    return NextResponse.json({ success: true, category: updated });
+    return jsonNoStore({ success: true, category: updated });
   } catch (error) {
     console.error('[API /api/categories/[id] PUT error]', error);
-    return NextResponse.json(
+    return jsonNoStore(
       { success: false, message: 'فشل تعديل التصنيف' },
       { status: 500 }
     );
@@ -78,23 +86,37 @@ export async function DELETE(
   try {
     const session = await getAdminSession(request);
     if (!session) {
-      return NextResponse.json({ success: false, message: 'غير مصرح به' }, { status: 401 });
+      return jsonNoStore({ success: false, message: 'غير مصرح به' }, { status: 401 });
     }
 
     const { id } = params;
-    const productsCount = await prisma.product.count({ where: { categoryId: id } });
+    const { products } = await getProductsWithMetaFromStore({ active: 'all' });
+    const productsCount = products.filter(
+      (p) => p.categoryId === id || p.category?.id === id || p.category?.slug === id
+    ).length;
+
     if (productsCount > 0) {
-      return NextResponse.json(
-        { success: false, message: `لا يمكن حذف التصنيف لاحتوائه على ${productsCount} منتجات مرتبطة به` },
+      return jsonNoStore(
+        {
+          success: false,
+          message: `لا يمكن حذف التصنيف لاحتوائه على ${productsCount} منتجات مرتبطة به`,
+        },
         { status: 400 }
       );
     }
 
-    await prisma.category.delete({ where: { id } });
-    return NextResponse.json({ success: true, message: 'تم حذف التصنيف بنجاح' });
+    const ok = await deleteCategoryFromStore(id);
+    if (!ok) {
+      return jsonNoStore(
+        { success: false, message: 'التصنيف المراد حذفه غير موجود' },
+        { status: 404 }
+      );
+    }
+
+    return jsonNoStore({ success: true, message: 'تم حذف التصنيف بنجاح' });
   } catch (error) {
     console.error('[API /api/categories/[id] DELETE error]', error);
-    return NextResponse.json(
+    return jsonNoStore(
       { success: false, message: 'فشل حذف التصنيف' },
       { status: 500 }
     );

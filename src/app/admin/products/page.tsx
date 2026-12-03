@@ -18,6 +18,8 @@ import {
   Tag,
 } from 'lucide-react';
 import { SafeProductImage } from '@/components/ui/SafeProductImage';
+import { compressImageForUpload, normalizeNumericInput } from '@/lib/image-compress';
+import { CATEGORIES } from '@/data/categories';
 
 export interface AdminProduct {
   id: string;
@@ -69,17 +71,21 @@ export default function AdminProductsPage() {
   const [formIsFeatured, setFormIsFeatured] = useState<boolean>(false);
   const [formIsActive, setFormIsActive] = useState<boolean>(true);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const fetchCatalog = async () => {
     try {
+      const ts = Date.now();
       const [prodRes, catRes] = await Promise.all([
-        fetch(`/api/products?active=all&_t=${Date.now()}`, { cache: 'no-store' }).then((r) => r.json()),
-        fetch(`/api/categories?_t=${Date.now()}`, { cache: 'no-store' }).then((r) => r.json()),
+        fetch(`/api/products?active=all&_t=${ts}`, { cache: 'no-store' }).then((r) => r.json()),
+        fetch(`/api/categories?_t=${ts}`, { cache: 'no-store' }).then((r) => r.json()),
       ]);
       setProducts(Array.isArray(prodRes) ? prodRes : prodRes.products || []);
-      setCategories(Array.isArray(catRes) ? catRes : catRes.categories || []);
+      const fetchedCats = Array.isArray(catRes) ? catRes : catRes.categories || [];
+      setCategories(fetchedCats.length > 0 ? fetchedCats : CATEGORIES.map((c) => ({ ...c, nameAr: c.name })));
     } catch (e) {
       console.error(e);
+      setCategories((prev) => (prev.length > 0 ? prev : CATEGORIES.map((c) => ({ ...c, nameAr: c.name }))));
     } finally {
       setIsLoading(false);
     }
@@ -88,6 +94,16 @@ export default function AdminProductsPage() {
   useEffect(() => {
     fetchCatalog();
   }, []);
+
+  useEffect(() => {
+    if (!isLoading && typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('action') === 'new') {
+        openCreateModal();
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isLoading]);
 
   const openCreateModal = () => {
     setEditingProduct(null);
@@ -141,11 +157,12 @@ export default function AdminProductsPage() {
   };
 
   const handleImageFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const rawFile = e.target.files?.[0];
+    if (!rawFile) return;
 
     setUploadingImage(true);
     try {
+      const file = await compressImageForUpload(rawFile);
       const formData = new FormData();
       formData.append('file', file);
       const res = await fetch('/api/upload', {
@@ -167,22 +184,29 @@ export default function AdminProductsPage() {
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formName.trim() || !formSku.trim() || !formPrice.trim()) {
-      alert('يرجى ملء الحقول الإلزامية المطلوبة (الاسم، الرمز، والسعر)');
+    const numericPrice = Number(normalizeNumericInput(formPrice));
+    if (!formName.trim() || !formSku.trim() || !numericPrice || numericPrice <= 0) {
+      alert('يرجى ملء الحقول الإلزامية المطلوبة (الاسم، الرمز، وسعر صالح أكبر من صفر)');
       return;
     }
 
     setIsSaving(true);
     try {
+      const numericOrig = formOriginalPrice.trim()
+        ? Number(normalizeNumericInput(formOriginalPrice)) || null
+        : null;
+      const numericStock =
+        formStock.trim() !== '' ? Number(normalizeNumericInput(formStock)) : 10;
+
       const payload = {
         nameAr: formName.trim(),
         nameEn: formNameEn.trim() || null,
         sku: formSku.trim(),
-        categoryId: formCategoryId,
-        price: Number(formPrice) || 0,
-        originalPrice: formOriginalPrice.trim() ? Number(formOriginalPrice) : null,
+        categoryId: formCategoryId || categories[0]?.id || 'restorative',
+        price: numericPrice,
+        originalPrice: numericOrig,
         unit: formUnit.trim() || 'قطعة',
-        stock: formStock.trim() !== '' ? Number(formStock) : 10,
+        stock: numericStock,
         badge: formBadge || null,
         image: formImage || '/images/products/composite-syringe.svg',
         description: formDescription.trim(),
@@ -204,6 +228,12 @@ export default function AdminProductsPage() {
         body: JSON.stringify(payload),
       });
 
+      if (res.status === 401) {
+        alert('انتهت صلاحية الجلسة، يرجى إعادة تسجيل الدخول ثم المحاولة مجدداً');
+        window.location.href = '/admin/login';
+        return;
+      }
+
       if (!res.ok) {
         const err = await res.json();
         throw new Error(err.message || 'فشل حفظ المنتج');
@@ -211,6 +241,12 @@ export default function AdminProductsPage() {
 
       setModalOpen(false);
       await fetchCatalog();
+      setStatusMessage(
+        editingProduct
+          ? `تم تحديث "${payload.nameAr}" ومزامنته فوراً مع المتجر الرئيسي ✓`
+          : `تمت إضافة "${payload.nameAr}" ونشره مباشرة في المتجر الرئيسي ✓`
+      );
+      setTimeout(() => setStatusMessage(null), 6000);
     } catch (err: any) {
       alert(err.message || 'حدث خطأ أثناء حفظ المنتج');
     } finally {
@@ -224,12 +260,20 @@ export default function AdminProductsPage() {
       const res = await fetch(`/api/products/${deleteProduct.id}`, {
         method: 'DELETE',
       });
+      if (res.status === 401) {
+        alert('انتهت صلاحية الجلسة، يرجى إعادة تسجيل الدخول');
+        window.location.href = '/admin/login';
+        return;
+      }
       if (!res.ok) {
         const err = await res.json();
         throw new Error(err.message || 'فشل حذف المنتج');
       }
+      const deletedName = deleteProduct.nameAr || deleteProduct.name;
       setDeleteProduct(null);
       await fetchCatalog();
+      setStatusMessage(`تم حذف "${deletedName}" وإزالته من المتجر الرئيسي ✓`);
+      setTimeout(() => setStatusMessage(null), 5000);
     } catch (err: any) {
       alert(err.message || 'حدث خطأ أثناء الحذف');
     }
@@ -282,6 +326,34 @@ export default function AdminProductsPage() {
           <span>إضافة منتج جديد</span>
         </button>
       </div>
+
+      {/* Sync Confirmation Banner */}
+      {statusMessage && (
+        <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 px-4 py-3 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs font-bold animate-in fade-in">
+          <div className="flex items-center gap-2">
+            <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{statusMessage}</span>
+          </div>
+          <div className="flex items-center gap-3">
+            <a
+              href="/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 transition-colors"
+            >
+              <span>معاينة في المتجر الرئيسي</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+            <button
+              type="button"
+              onClick={() => setStatusMessage(null)}
+              className="p-1 text-emerald-600 hover:text-emerald-800 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Search & Filter Bar */}
       <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs flex flex-col sm:flex-row gap-3">
@@ -536,10 +608,9 @@ export default function AdminProductsPage() {
                   <input
                     type="text"
                     inputMode="numeric"
-                    pattern="[0-9]*"
                     dir="ltr"
                     value={formPrice}
-                    onChange={(e) => setFormPrice(e.target.value.replace(/[^0-9]/g, ''))}
+                    onChange={(e) => setFormPrice(normalizeNumericInput(e.target.value))}
                     placeholder="أدخل السعر (مثال: 150000)"
                     className="w-full rounded-xl border border-slate-200 py-2 px-3 text-xs focus:ring-2 focus:ring-emdad-sky/20 focus:border-emdad-primary text-left"
                     required
@@ -553,10 +624,9 @@ export default function AdminProductsPage() {
                   <input
                     type="text"
                     inputMode="numeric"
-                    pattern="[0-9]*"
                     dir="ltr"
                     value={formOriginalPrice}
-                    onChange={(e) => setFormOriginalPrice(e.target.value.replace(/[^0-9]/g, ''))}
+                    onChange={(e) => setFormOriginalPrice(normalizeNumericInput(e.target.value))}
                     placeholder="اختياري (مثال: 180000)"
                     className="w-full rounded-xl border border-slate-200 py-2 px-3 text-xs focus:ring-2 focus:ring-emdad-sky/20 focus:border-emdad-primary text-left"
                   />
@@ -569,10 +639,9 @@ export default function AdminProductsPage() {
                   <input
                     type="text"
                     inputMode="numeric"
-                    pattern="[0-9]*"
                     dir="ltr"
                     value={formStock}
-                    onChange={(e) => setFormStock(e.target.value.replace(/[^0-9]/g, ''))}
+                    onChange={(e) => setFormStock(normalizeNumericInput(e.target.value))}
                     placeholder="مثال: 20"
                     className="w-full rounded-xl border border-slate-200 py-2 px-3 text-xs focus:ring-2 focus:ring-emdad-sky/20 focus:border-emdad-primary text-left"
                   />

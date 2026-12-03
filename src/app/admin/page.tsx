@@ -45,10 +45,11 @@ export default function AdminOverviewPage() {
   useEffect(() => {
     const fetchOverviewData = async () => {
       try {
+        const ts = Date.now();
         const [prodRes, catRes, orderRes] = await Promise.all([
-          fetch('/api/products?active=all').then((r) => r.json()),
-          fetch('/api/categories').then((r) => r.json()),
-          fetch('/api/orders').then((r) => r.json()),
+          fetch(`/api/products?active=all&_t=${ts}`, { cache: 'no-store' }).then((r) => r.json()),
+          fetch(`/api/categories?_t=${ts}`, { cache: 'no-store' }).then((r) => r.json()),
+          fetch(`/api/orders?_t=${ts}`, { cache: 'no-store' }).then((r) => r.json()),
         ]);
 
         const products = Array.isArray(prodRes) ? prodRes : (prodRes.products || []);
