@@ -2,7 +2,7 @@
 import fs from 'fs';
 import path from 'path';
 import prisma from '@/lib/prisma';
-import { readCloudJson, writeCloudJson } from '@/lib/cloud-store';
+import { readCloudJson, writeCloudJson, isServerlessRuntime } from '@/lib/cloud-store';
 
 const ORDERS_KEY = 'store_orders_v1';
 const LEGACY_BACKUP_FILE = path.join('/tmp', 'emdad_orders_backup.json');
@@ -56,38 +56,40 @@ async function loadOrdersState(): Promise<{
     if (bo?.referenceCode) orderMap.set(bo.referenceCode, bo);
   }
 
-  // Try SQLite DB orders (helpful in local dev)
-  try {
-    const dbOrders = await prisma.order.findMany({
-      orderBy: { createdAt: 'desc' },
-      include: { items: true },
-    });
-    for (const o of dbOrders) {
-      orderMap.set(o.referenceCode, {
-        id: o.id,
-        referenceCode: o.referenceCode,
-        customerName: o.customerName,
-        customerPhone: o.customerPhone,
-        governorate: o.governorate,
-        clinicAddress: o.clinicAddress,
-        notes: o.notes,
-        subtotal: o.subtotal,
-        status: o.status as StoredOrder['status'],
-        createdAt: new Date(o.createdAt).toISOString(),
-        updatedAt: new Date(o.updatedAt).toISOString(),
-        items: (o.items || []).map((it) => ({
-          id: it.id,
-          productId: it.productId,
-          productName: it.productName,
-          productSku: it.productSku,
-          unitPrice: it.unitPrice,
-          quantity: it.quantity,
-          totalPrice: it.totalPrice,
-        })),
+  // Try SQLite DB orders (local dev only)
+  if (!isServerlessRuntime()) {
+    try {
+      const dbOrders = await prisma.order.findMany({
+        orderBy: { createdAt: 'desc' },
+        include: { items: true },
       });
+      for (const o of dbOrders) {
+        orderMap.set(o.referenceCode, {
+          id: o.id,
+          referenceCode: o.referenceCode,
+          customerName: o.customerName,
+          customerPhone: o.customerPhone,
+          governorate: o.governorate,
+          clinicAddress: o.clinicAddress,
+          notes: o.notes,
+          subtotal: o.subtotal,
+          status: o.status as StoredOrder['status'],
+          createdAt: new Date(o.createdAt).toISOString(),
+          updatedAt: new Date(o.updatedAt).toISOString(),
+          items: (o.items || []).map((it) => ({
+            id: it.id,
+            productId: it.productId,
+            productName: it.productName,
+            productSku: it.productSku,
+            unitPrice: it.unitPrice,
+            quantity: it.quantity,
+            totalPrice: it.totalPrice,
+          })),
+        });
+      }
+    } catch {
+      // ignore Prisma availability
     }
-  } catch {
-    // ignore Prisma availability
   }
 
   // Authoritative cloud records override stale DB/tmp state
@@ -177,43 +179,45 @@ export async function addOrderToStore(orderInput: {
     items: orderInput.items,
   };
 
-  // Best-effort SQLite write (never blocks order creation if read-only)
-  try {
-    const dbCreated = await (prisma as any).$transaction(async (tx: any) => {
-      return tx.order.create({
-        data: {
-          referenceCode: finalOrder.referenceCode,
-          customerName: finalOrder.customerName,
-          customerPhone: finalOrder.customerPhone,
-          governorate: finalOrder.governorate,
-          clinicAddress: finalOrder.clinicAddress,
-          notes: finalOrder.notes,
-          subtotal: finalOrder.subtotal,
-          status: 'NEW',
-          items: {
-            create: finalOrder.items.map((item) => ({
-              productId: item.productId,
-              productName: item.productName,
-              productSku: item.productSku,
-              unitPrice: item.unitPrice,
-              quantity: item.quantity,
-              totalPrice: item.totalPrice,
-            })),
+  // SQLite write in local dev mode
+  if (!isServerlessRuntime()) {
+    try {
+      const dbCreated = await (prisma as any).$transaction(async (tx: any) => {
+        return tx.order.create({
+          data: {
+            referenceCode: finalOrder.referenceCode,
+            customerName: finalOrder.customerName,
+            customerPhone: finalOrder.customerPhone,
+            governorate: finalOrder.governorate,
+            clinicAddress: finalOrder.clinicAddress,
+            notes: finalOrder.notes,
+            subtotal: finalOrder.subtotal,
+            status: 'NEW',
+            items: {
+              create: finalOrder.items.map((item) => ({
+                productId: item.productId,
+                productName: item.productName,
+                productSku: item.productSku,
+                unitPrice: item.unitPrice,
+                quantity: item.quantity,
+                totalPrice: item.totalPrice,
+              })),
+            },
           },
-        },
-        include: { items: true },
+          include: { items: true },
+        });
       });
-    });
-    if (dbCreated?.id) {
-      finalOrder = {
-        ...finalOrder,
-        id: dbCreated.id,
-        createdAt: new Date(dbCreated.createdAt).toISOString(),
-        items: dbCreated.items || finalOrder.items,
-      };
+      if (dbCreated?.id) {
+        finalOrder = {
+          ...finalOrder,
+          id: dbCreated.id,
+          createdAt: new Date(dbCreated.createdAt).toISOString(),
+          items: dbCreated.items || finalOrder.items,
+        };
+      }
+    } catch (err) {
+      console.warn('[OrdersStore] Prisma sync skipped:', err);
     }
-  } catch (err) {
-    console.warn('[OrdersStore] Prisma sync skipped:', err);
   }
 
   const nextOrders = [finalOrder, ...orders.filter((o) => o.referenceCode !== finalOrder.referenceCode)];
@@ -240,13 +244,15 @@ export async function updateOrderStatusInStore(
   nextOrders[idx] = updated;
   await writeCloudJson(ORDERS_KEY, nextOrders);
 
-  try {
-    await prisma.order.update({
-      where: { id: updated.id },
-      data: { status },
-    });
-  } catch {
-    // ignore Prisma if running serverless without DB sync
+  if (!isServerlessRuntime()) {
+    try {
+      await prisma.order.update({
+        where: { id: updated.id },
+        data: { status },
+      });
+    } catch {
+      // ignore Prisma if running serverless without DB sync
+    }
   }
 
   return updated;

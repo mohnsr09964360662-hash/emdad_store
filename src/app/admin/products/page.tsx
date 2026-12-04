@@ -235,8 +235,14 @@ export default function AdminProductsPage() {
       }
 
       if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.message || 'فشل حفظ المنتج');
+        let serverMsg = '';
+        try {
+          const err = await res.json();
+          serverMsg = err?.message || err?.errorMessage || '';
+        } catch {
+          serverMsg = '';
+        }
+        throw new Error(serverMsg || `فشل حفظ المنتج (${res.status})`);
       }
 
       setModalOpen(false);

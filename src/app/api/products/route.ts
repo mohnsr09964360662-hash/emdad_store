@@ -79,10 +79,14 @@ export async function POST(request: NextRequest) {
       { success: true, product: createdProduct },
       { status: 201 }
     );
-  } catch (error) {
+  } catch (error: any) {
     console.error('[API /api/products POST error]', error);
+    const detail =
+      typeof error?.message === 'string' && error.message.startsWith('فشل المزامنة')
+        ? error.message
+        : 'فشل إنشاء المنتج على الخادم السحابي';
     return jsonNoStore(
-      { success: false, message: 'فشل إنشاء المنتج على الخادم السحابي' },
+      { success: false, message: detail },
       { status: 500 }
     );
   }

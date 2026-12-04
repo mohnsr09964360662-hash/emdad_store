@@ -1,7 +1,7 @@
 // src/lib/categories-store.ts
 import { CATEGORIES } from '@/data/categories';
 import prisma from '@/lib/prisma';
-import { readCloudJson, writeCloudJson } from '@/lib/cloud-store';
+import { readCloudJson, writeCloudJson, isServerlessRuntime } from '@/lib/cloud-store';
 
 const CATEGORIES_KEY = 'catalog_categories_v1';
 
@@ -60,24 +60,26 @@ async function loadCategoriesState(): Promise<{
     initialMap.set(cat.id, cat);
   }
 
-  try {
-    const dbCats = await prisma.category.findMany({ orderBy: { order: 'asc' } });
-    for (const c of dbCats) {
-      initialMap.set(c.id, {
-        id: c.id,
-        slug: c.slug,
-        nameAr: c.nameAr,
-        name: c.nameAr,
-        nameEn: c.nameEn || null,
-        description: c.description || null,
-        icon: c.icon || 'Sparkles',
-        order: c.order ?? 0,
-        createdAt: c.createdAt ? new Date(c.createdAt).toISOString() : new Date(Date.UTC(2026, 0, 1)).toISOString(),
-        updatedAt: c.updatedAt ? new Date(c.updatedAt).toISOString() : new Date(Date.UTC(2026, 0, 1)).toISOString(),
-      });
+  if (!isServerlessRuntime()) {
+    try {
+      const dbCats = await prisma.category.findMany({ orderBy: { order: 'asc' } });
+      for (const c of dbCats) {
+        initialMap.set(c.id, {
+          id: c.id,
+          slug: c.slug,
+          nameAr: c.nameAr,
+          name: c.nameAr,
+          nameEn: c.nameEn || null,
+          description: c.description || null,
+          icon: c.icon || 'Sparkles',
+          order: c.order ?? 0,
+          createdAt: c.createdAt ? new Date(c.createdAt).toISOString() : new Date(Date.UTC(2026, 0, 1)).toISOString(),
+          updatedAt: c.updatedAt ? new Date(c.updatedAt).toISOString() : new Date(Date.UTC(2026, 0, 1)).toISOString(),
+        });
+      }
+    } catch {
+      // SQLite unavailable or cold; initialCategories is ready
     }
-  } catch {
-    // SQLite unavailable or cold; initialCategories is ready
   }
 
   const seeded: CategoriesState = {
@@ -148,28 +150,30 @@ export async function addCategoryToStore(data: any): Promise<StoredCategory> {
 
   await writeCloudJson(CATEGORIES_KEY, nextState);
 
-  try {
-    await prisma.category.upsert({
-      where: { slug: newCategory.slug },
-      create: {
-        id: newCategory.id,
-        slug: newCategory.slug,
-        nameAr: newCategory.nameAr,
-        nameEn: newCategory.nameEn,
-        description: newCategory.description,
-        icon: newCategory.icon,
-        order: newCategory.order,
-      },
-      update: {
-        nameAr: newCategory.nameAr,
-        nameEn: newCategory.nameEn,
-        description: newCategory.description,
-        icon: newCategory.icon,
-        order: newCategory.order,
-      },
-    });
-  } catch (err) {
-    console.warn('[CategoriesStore] Prisma background sync notice:', err);
+  if (!isServerlessRuntime()) {
+    try {
+      await prisma.category.upsert({
+        where: { slug: newCategory.slug },
+        create: {
+          id: newCategory.id,
+          slug: newCategory.slug,
+          nameAr: newCategory.nameAr,
+          nameEn: newCategory.nameEn,
+          description: newCategory.description,
+          icon: newCategory.icon,
+          order: newCategory.order,
+        },
+        update: {
+          nameAr: newCategory.nameAr,
+          nameEn: newCategory.nameEn,
+          description: newCategory.description,
+          icon: newCategory.icon,
+          order: newCategory.order,
+        },
+      });
+    } catch (err) {
+      console.warn('[CategoriesStore] Prisma background sync notice:', err);
+    }
   }
 
   return newCategory;
@@ -209,19 +213,21 @@ export async function updateCategoryInStore(
     deletedIds: state.deletedIds,
   });
 
-  try {
-    await prisma.category.update({
-      where: { id: existing.id },
-      data: {
-        nameAr: updated.nameAr,
-        nameEn: updated.nameEn,
-        description: updated.description,
-        icon: updated.icon,
-        order: updated.order,
-      },
-    });
-  } catch (err) {
-    console.warn('[CategoriesStore] Prisma background update notice:', err);
+  if (!isServerlessRuntime()) {
+    try {
+      await prisma.category.update({
+        where: { id: existing.id },
+        data: {
+          nameAr: updated.nameAr,
+          nameEn: updated.nameEn,
+          description: updated.description,
+          icon: updated.icon,
+          order: updated.order,
+        },
+      });
+    } catch (err) {
+      console.warn('[CategoriesStore] Prisma background update notice:', err);
+    }
   }
 
   return updated;
@@ -241,10 +247,12 @@ export async function deleteCategoryFromStore(id: string): Promise<boolean> {
     deletedIds: Array.from(deletedSet),
   });
 
-  try {
-    await prisma.category.delete({ where: { id: existing.id } });
-  } catch {
-    // ignore
+  if (!isServerlessRuntime()) {
+    try {
+      await prisma.category.delete({ where: { id: existing.id } });
+    } catch {
+      // ignore
+    }
   }
 
   return true;

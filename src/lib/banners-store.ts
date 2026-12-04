@@ -1,7 +1,7 @@
 // src/lib/banners-store.ts
 import { PROMO_BANNERS } from '@/data/banners';
 import prisma from '@/lib/prisma';
-import { readCloudJson, writeCloudJson } from '@/lib/cloud-store';
+import { readCloudJson, writeCloudJson, isServerlessRuntime } from '@/lib/cloud-store';
 
 const BANNERS_KEY = 'catalog_banners_v1';
 
@@ -69,30 +69,32 @@ async function loadBannersState(): Promise<{
     initialMap.set(b.id, b);
   }
 
-  try {
-    const dbBanners = await prisma.banner.findMany({ orderBy: { order: 'asc' } });
-    for (const b of dbBanners) {
-      const prev = initialMap.get(b.id);
-      initialMap.set(b.id, {
-        id: b.id,
-        title: b.title,
-        subtitle: b.subtitle || '',
-        badge: b.badge || null,
-        image: b.image,
-        ctaText: b.ctaText || null,
-        ctaLink: b.ctaLink || null,
-        aspectRatio: b.aspectRatio || '1:0.4',
-        order: b.order ?? 0,
-        isActive: b.isActive !== false,
-        bgGradient: prev?.bgGradient,
-        primaryPrice: prev?.primaryPrice,
-        linkCategory: prev?.linkCategory,
-        createdAt: b.createdAt ? new Date(b.createdAt).toISOString() : new Date(Date.UTC(2026, 0, 1)).toISOString(),
-        updatedAt: b.updatedAt ? new Date(b.updatedAt).toISOString() : new Date(Date.UTC(2026, 0, 1)).toISOString(),
-      });
+  if (!isServerlessRuntime()) {
+    try {
+      const dbBanners = await prisma.banner.findMany({ orderBy: { order: 'asc' } });
+      for (const b of dbBanners) {
+        const prev = initialMap.get(b.id);
+        initialMap.set(b.id, {
+          id: b.id,
+          title: b.title,
+          subtitle: b.subtitle || '',
+          badge: b.badge || null,
+          image: b.image,
+          ctaText: b.ctaText || null,
+          ctaLink: b.ctaLink || null,
+          aspectRatio: b.aspectRatio || '1:0.4',
+          order: b.order ?? 0,
+          isActive: b.isActive !== false,
+          bgGradient: prev?.bgGradient,
+          primaryPrice: prev?.primaryPrice,
+          linkCategory: prev?.linkCategory,
+          createdAt: b.createdAt ? new Date(b.createdAt).toISOString() : new Date(Date.UTC(2026, 0, 1)).toISOString(),
+          updatedAt: b.updatedAt ? new Date(b.updatedAt).toISOString() : new Date(Date.UTC(2026, 0, 1)).toISOString(),
+        });
+      }
+    } catch {
+      // ignore Prisma fallback error
     }
-  } catch {
-    // ignore Prisma fallback error
   }
 
   const seeded: BannersState = {
@@ -152,35 +154,37 @@ export async function addBannerToStore(data: any): Promise<StoredBanner> {
     deletedIds: state.deletedIds.filter((d) => d !== newBanner.id),
   });
 
-  try {
-    await prisma.banner.upsert({
-      where: { id: newBanner.id },
-      create: {
-        id: newBanner.id,
-        title: newBanner.title,
-        subtitle: newBanner.subtitle,
-        badge: newBanner.badge,
-        image: newBanner.image,
-        ctaText: newBanner.ctaText,
-        ctaLink: newBanner.ctaLink,
-        aspectRatio: newBanner.aspectRatio,
-        order: newBanner.order,
-        isActive: newBanner.isActive,
-      },
-      update: {
-        title: newBanner.title,
-        subtitle: newBanner.subtitle,
-        badge: newBanner.badge,
-        image: newBanner.image,
-        ctaText: newBanner.ctaText,
-        ctaLink: newBanner.ctaLink,
-        aspectRatio: newBanner.aspectRatio,
-        order: newBanner.order,
-        isActive: newBanner.isActive,
-      },
-    });
-  } catch (err) {
-    console.warn('[BannersStore] Prisma background sync notice:', err);
+  if (!isServerlessRuntime()) {
+    try {
+      await prisma.banner.upsert({
+        where: { id: newBanner.id },
+        create: {
+          id: newBanner.id,
+          title: newBanner.title,
+          subtitle: newBanner.subtitle,
+          badge: newBanner.badge,
+          image: newBanner.image,
+          ctaText: newBanner.ctaText,
+          ctaLink: newBanner.ctaLink,
+          aspectRatio: newBanner.aspectRatio,
+          order: newBanner.order,
+          isActive: newBanner.isActive,
+        },
+        update: {
+          title: newBanner.title,
+          subtitle: newBanner.subtitle,
+          badge: newBanner.badge,
+          image: newBanner.image,
+          ctaText: newBanner.ctaText,
+          ctaLink: newBanner.ctaLink,
+          aspectRatio: newBanner.aspectRatio,
+          order: newBanner.order,
+          isActive: newBanner.isActive,
+        },
+      });
+    } catch (err) {
+      console.warn('[BannersStore] Prisma background sync notice:', err);
+    }
   }
 
   return newBanner;
@@ -215,23 +219,25 @@ export async function updateBannerInStore(id: string, body: any): Promise<Stored
     deletedIds: state.deletedIds,
   });
 
-  try {
-    await prisma.banner.update({
-      where: { id: existing.id },
-      data: {
-        title: updated.title,
-        subtitle: updated.subtitle,
-        badge: updated.badge,
-        image: updated.image,
-        ctaText: updated.ctaText,
-        ctaLink: updated.ctaLink,
-        aspectRatio: updated.aspectRatio,
-        order: updated.order,
-        isActive: updated.isActive,
-      },
-    });
-  } catch (err) {
-    console.warn('[BannersStore] Prisma background update notice:', err);
+  if (!isServerlessRuntime()) {
+    try {
+      await prisma.banner.update({
+        where: { id: existing.id },
+        data: {
+          title: updated.title,
+          subtitle: updated.subtitle,
+          badge: updated.badge,
+          image: updated.image,
+          ctaText: updated.ctaText,
+          ctaLink: updated.ctaLink,
+          aspectRatio: updated.aspectRatio,
+          order: updated.order,
+          isActive: updated.isActive,
+        },
+      });
+    } catch (err) {
+      console.warn('[BannersStore] Prisma background update notice:', err);
+    }
   }
 
   return updated;
@@ -251,10 +257,12 @@ export async function deleteBannerFromStore(id: string): Promise<boolean> {
     deletedIds: Array.from(deletedSet),
   });
 
-  try {
-    await prisma.banner.delete({ where: { id: existing.id } });
-  } catch {
-    // ignore
+  if (!isServerlessRuntime()) {
+    try {
+      await prisma.banner.delete({ where: { id: existing.id } });
+    } catch {
+      // ignore
+    }
   }
 
   return true;
